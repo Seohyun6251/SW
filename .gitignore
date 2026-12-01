@@ -1,2 +1,13 @@
 node_modules/
 .env
+android-app/node_modules/
+android-app/android/.gradle/
+android-app/android/local.properties
+android-app/.android-sdk/
+
+# Android install/build artifacts and signing keys
+*.apk
+*.aab
+*.jks
+*.keystore
+!android-app/study-scheduler.apk

@@ -32,4 +32,6 @@
 - +α: 웹 서비스를 모바일 앱으로 확장하고 실제 배포 진행 
 
 ##
-웹 주소:https://port-0-scheduler-2026-mwhd52ju637f5289.sel3.cloudtype.app
+웹: https://port-0-scheduler-2026-mwhd52ju637f5289.sel3.cloudtype.app
+
+앱: [Android APK 다운로드](android-app/study-scheduler.apk)

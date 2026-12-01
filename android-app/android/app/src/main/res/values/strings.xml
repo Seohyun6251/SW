@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">주간 학습 시간표</string>
+    <string name="title_activity_main">주간 학습 시간표</string>
+    <string name="package_name">com.seohyun.scheduler</string>
+    <string name="custom_url_scheme">com.seohyun.scheduler</string>
+</resources>

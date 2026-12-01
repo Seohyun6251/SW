@@ -1,0 +1,9 @@
+{
+  "appId": "com.seohyun.scheduler",
+  "appName": "주간 학습 시간표",
+  "webDir": "www",
+  "server": {
+    "url": "https://port-0-scheduler-2026-mwhd52ju637f5289.sel3.cloudtype.app",
+    "cleartext": false
+  }
+}
