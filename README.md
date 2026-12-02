@@ -18,10 +18,13 @@
 - OS: Windows 11
 - IDE: Visual Studio Code
 - Frontend: HTML, CSS, JavaScript
-- Backend: Node.js
-- Database: MySQL
+- Backend: Node.js 20 (Cloudtype), Express 5.3.0
+- Database: MariaDB 11.2 (MySQL 호환)
+- Database 연결 라이브러리: mysql2
 - Database Tool: MySQL Workbench 8.0
-- 배포: Cloudtype
+- 웹 배포: Cloudtype
+- Android 앱: Capacitor 8.6.3
+- Android 빌드: Android SDK Platform 36, Build Tools 36.0.0, Gradle 8.14., JDK 21
 
 ## 개발 계획
 
