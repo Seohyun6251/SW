@@ -965,9 +965,10 @@ app.get('/api/schedule', async (req, res) => {
 
         const snapshotCountMismatch = weekState &&
             savedSchedule.length !== weekState.scheduledSlotCount;
-        const regularWeekNeedsPastBackfill = weekState?.generationType === 'regular' &&
-            missingPastSlots.length > 0;
-        if (!weekState || weekState.needsReplan || snapshotCountMismatch || regularWeekNeedsPastBackfill) {
+        // 저장된 주간 시간표는 날짜가 지나도 그대로 유지합니다.
+        // 과거의 빈 칸은 새 주간 시간표를 처음 만들 때만 보완하며,
+        // 기존 주간 상태가 있는 경우에는 명시적인 입력 변경만 재계산을 일으킵니다.
+        if (!weekState || weekState.needsReplan || snapshotCountMismatch) {
             const isLegacySnapshot = !weekState && savedSchedule.length > 0;
             let generationType = weekState?.generationType;
             let allocationSlotCount = weekState?.allocationSlotCount;
