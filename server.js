@@ -86,6 +86,30 @@ function toSchedulerSubjects(subjects, { clearTemporaryBonus = false } = {}) {
     }));
 }
 
+function includeScheduledSubjectsInAllocations(allocations, subjects, savedSchedule, today) {
+    const visibleAllocations = [...allocations];
+    const includedIds = new Set(visibleAllocations.map((subject) => Number(subject.id)));
+    const assignedCounts = new Map();
+    for (const item of savedSchedule) {
+        const subjectId = Number(item.subjectId);
+        assignedCounts.set(subjectId, (assignedCounts.get(subjectId) || 0) + 1);
+    }
+
+    for (const [subjectId, assignedSlots] of assignedCounts) {
+        if (includedIds.has(subjectId)) continue;
+        const source = subjects.find((subject) => Number(subject.id) === subjectId);
+        if (!source) continue;
+        const schedulerSubject = toSchedulerSubjects([source])[0];
+        visibleAllocations.push({
+            ...scheduler.calculatePriority(schedulerSubject, today),
+            allocatedSlots: assignedSlots,
+            weeklyTargetSlots: assignedSlots,
+            fixedSlots: assignedSlots
+        });
+    }
+    return visibleAllocations;
+}
+
 async function replaceFutureSchedule(connection, userId, today, currentHour, schedule) {
     await connection.execute(
         `DELETE FROM scheduled_study_slots
@@ -735,6 +759,7 @@ app.post('/api/schedule/replan', async (req, res) => {
             ...getFixedSchedule(savedSchedule, context),
             ...protectedSundaySchedule
         ];
+        const deadlineSlots = [...replanSlots, ...fixedSchedule];
         let generationType = savedWeekState?.generationType;
         let allocationSlotCount = savedWeekState?.allocationSlotCount;
         if (!savedWeekState) {
@@ -756,7 +781,8 @@ app.post('/api/schedule/replan', async (req, res) => {
             slotCount,
             context.priorityDate,
             fixedSchedule,
-            allocationSlotCount
+            allocationSlotCount,
+            deadlineSlots
         );
         const goals = new Map(activeRequests.map((request) => {
             const current = baseline.find((subject) => subject.id === request.subjectId);
@@ -776,7 +802,8 @@ app.post('/api/schedule/replan', async (req, res) => {
                 slotCount,
                 context.priorityDate,
                 fixedSchedule,
-                allocationSlotCount
+                allocationSlotCount,
+                deadlineSlots
             );
             const pending = activeRequests.filter((request) => {
                 const allocated = allocations.find((subject) => subject.id === request.subjectId).allocatedSlots;
@@ -790,7 +817,8 @@ app.post('/api/schedule/replan', async (req, res) => {
                     slotCount,
                     context.priorityDate,
                     fixedSchedule,
-                    allocationSlotCount
+                    allocationSlotCount,
+                    deadlineSlots
                 )
                     .find((subject) => subject.id === request.subjectId);
                 const needed = goals.get(request.subjectId) - current.allocatedSlots;
@@ -801,7 +829,8 @@ app.post('/api/schedule/replan', async (req, res) => {
                     request.subjectId,
                     needed,
                     fixedSchedule,
-                    allocationSlotCount
+                    allocationSlotCount,
+                    deadlineSlots
                 );
                 schedulerSubjects = result.subjects;
                 attempts++;
@@ -814,7 +843,8 @@ app.post('/api/schedule/replan', async (req, res) => {
             slotCount,
             context.priorityDate,
             fixedSchedule,
-            allocationSlotCount
+            allocationSlotCount,
+            deadlineSlots
         );
         if (activeRequests.some((request) =>
             finalAllocations.find((subject) => subject.id === request.subjectId).allocatedSlots < goals.get(request.subjectId)
@@ -1081,11 +1111,17 @@ app.get('/api/schedule', async (req, res) => {
                 `${item.studyDate}_${item.startHour}`,
                 item.candidates || []
             ]));
+            const visibleAllocations = includeScheduledSubjectsInAllocations(
+                result.allocations,
+                subjects,
+                savedSchedule,
+                context.today
+            );
             return res.json({
                 weekDates: context.weekDates,
                 allocationSlotCount,
                 scheduledSlotCount: savedSchedule.length,
-                allocations: result.allocations,
+                allocations: visibleAllocations,
                 schedule: savedSchedule.map((item) => ({
                     ...item,
                     candidates: candidateDetailsBySlot.get(`${item.studyDate}_${item.startHour}`) || []
@@ -1097,10 +1133,12 @@ app.get('/api/schedule', async (req, res) => {
             .filter((subject) => subject.examDate > context.today);
         const allocations = schedulerSubjects.length === 0
             ? []
-            : scheduler.distributeSlots(
+            : scheduler.distributeDeadlineSlots(
                 schedulerSubjects,
                 weekState.allocationSlotCount,
-                context.priorityDate
+                context.priorityDate,
+                context.availableSlots,
+                savedSchedule
             );
         const assignedCounts = new Map(allocations.map((subject) => [subject.id, 0]));
         for (const item of savedSchedule) {
@@ -1113,11 +1151,17 @@ app.get('/api/schedule', async (req, res) => {
             weeklyTargetSlots: subject.allocatedSlots,
             allocatedSlots: assignedCounts.get(subject.id)
         }));
+        const visibleAllocations = includeScheduledSubjectsInAllocations(
+            savedAllocations,
+            subjects,
+            savedSchedule,
+            context.today
+        );
         return res.json({
             weekDates: context.weekDates,
             allocationSlotCount: weekState.allocationSlotCount,
             scheduledSlotCount: savedSchedule.length,
-            allocations: savedAllocations,
+            allocations: visibleAllocations,
             schedule: savedSchedule.map((item) => ({ ...item, candidates: [] }))
         });
     } catch (error) {

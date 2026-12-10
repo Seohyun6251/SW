@@ -169,12 +169,97 @@
         return allocations.map(({ fractionalPart, originalIndex, ...subject }) => subject);
     }
 
+    function distributeDeadlineSlots(subjects, totalSlots, today, deadlineSlots, fixedSchedule = []) {
+        const scored = subjects.map((subject, index) => ({
+            ...calculatePriority(subject, today),
+            originalIndex: index
+        }));
+        const slotDates = new Map();
+        for (const slot of deadlineSlots) {
+            const date = toDateKey(slot.studyDate ?? slot.study_date, '공부');
+            const hour = Number(slot.startHour ?? slot.start_hour);
+            slotDates.set(`${date}_${hour}`, date);
+        }
+
+        const fixedCounts = new Map(scored.map((subject) => [subject.id, 0]));
+        for (const item of fixedSchedule) {
+            const id = item.subjectId ?? item.subject_id;
+            if (fixedCounts.has(id)) fixedCounts.set(id, fixedCounts.get(id) + 1);
+        }
+
+        const latestDeadline = [...new Set(scored.map((subject) => toDateKey(subject.examDate, '시험')))].sort().at(-1);
+        const usableCapacity = [...slotDates.values()].filter((date) => date < latestDeadline).length;
+        const initial = distributeSlots(subjects, Math.min(totalSlots, usableCapacity), today);
+        const targets = new Map(initial.map((subject) => [subject.id, subject.allocatedSlots]));
+        const deadlines = [...new Set(scored.map((subject) => toDateKey(subject.examDate, '시험')))].sort();
+        for (const deadline of deadlines) {
+            const dueGroup = scored.filter((subject) => toDateKey(subject.examDate, '시험') <= deadline);
+            const previousGroup = scored.filter((subject) => toDateKey(subject.examDate, '시험') < deadline);
+            const currentGroup = scored.filter((subject) => toDateKey(subject.examDate, '시험') === deadline);
+            const laterGroup = scored.filter((subject) => toDateKey(subject.examDate, '시험') > deadline);
+            const eligibleCapacity = [...slotDates.values()].filter((date) => date < deadline).length;
+            const fixedDue = dueGroup.reduce((sum, subject) => sum + fixedCounts.get(subject.id), 0);
+            const capacity = Math.max(fixedDue, Math.min(totalSlots, eligibleCapacity));
+            const dueDemand = dueGroup.reduce((sum, subject) => sum + targets.get(subject.id), 0);
+            const deficit = Math.max(0, dueDemand - capacity);
+
+            // 시험이 빠른 과목들의 목표가 기한 전 칸 수를 넘으면 초과분을 뒤 시험 과목으로 넘깁니다.
+            if (deficit > 0) {
+                const previousDemand = previousGroup.reduce((sum, subject) => sum + targets.get(subject.id), 0);
+                const currentBudget = Math.max(
+                    currentGroup.reduce((sum, subject) => sum + fixedCounts.get(subject.id), 0),
+                    capacity - previousDemand
+                );
+                const currentDemand = currentGroup.reduce((sum, subject) => sum + targets.get(subject.id), 0);
+                const revisedDue = distributeSlots(currentGroup, currentBudget, today);
+                for (const subject of currentGroup) {
+                    targets.set(subject.id, Math.max(
+                        fixedCounts.get(subject.id),
+                        revisedDue.find((item) => item.id === subject.id).allocatedSlots
+                    ));
+                }
+                let revisedTotal = currentGroup.reduce((sum, subject) => sum + targets.get(subject.id), 0);
+                let overCapacity = Math.max(0, revisedTotal - currentBudget);
+                const reductionOrder = [...currentGroup].sort((a, b) => a.priority - b.priority || b.originalIndex - a.originalIndex);
+                for (const subject of reductionOrder) {
+                    const reducible = Math.max(0, targets.get(subject.id) - fixedCounts.get(subject.id));
+                    const reduction = Math.min(overCapacity, reducible);
+                    targets.set(subject.id, targets.get(subject.id) - reduction);
+                    overCapacity -= reduction;
+                    if (overCapacity === 0) break;
+                }
+                revisedTotal = currentGroup.reduce((sum, subject) => sum + targets.get(subject.id), 0);
+                const moved = Math.max(0, currentDemand - revisedTotal);
+
+                if (moved > 0 && laterGroup.length > 0) {
+                    const weightTotal = laterGroup.reduce((sum, subject) => sum + (subject.priority || 1), 0);
+                    const shares = laterGroup.map((subject) => {
+                        const exact = moved * (subject.priority || 1) / weightTotal;
+                        const whole = Math.floor(exact);
+                        targets.set(subject.id, targets.get(subject.id) + whole);
+                        return { subject, fraction: exact - whole };
+                    }).sort((a, b) => b.fraction - a.fraction || b.subject.priority - a.subject.priority || a.subject.originalIndex - b.subject.originalIndex);
+                    const leftovers = moved - shares.reduce((sum, share) => sum + Math.floor(moved * (share.subject.priority || 1) / weightTotal), 0);
+                    for (let index = 0; index < leftovers; index++) {
+                        const subject = shares[index].subject;
+                        targets.set(subject.id, targets.get(subject.id) + 1);
+                    }
+                }
+            }
+        }
+        return scored.map(({ originalIndex, ...subject }) => ({
+            ...subject,
+            allocatedSlots: targets.get(subject.id)
+        }));
+    }
+
     function distributeFutureSlots(
         subjects,
         futureSlotCount,
         priorityDate,
         fixedSchedule = [],
-        totalWeekSlotCount = futureSlotCount + fixedSchedule.length
+        totalWeekSlotCount = futureSlotCount + fixedSchedule.length,
+        deadlineSlots = null
     ) {
         if (!Number.isInteger(futureSlotCount) || futureSlotCount < 0 || !Array.isArray(fixedSchedule)) {
             throw new Error('남은 시간표 정보가 올바르지 않습니다.');
@@ -190,11 +275,9 @@
             }
         }
 
-        const weeklyTargets = distributeSlots(
-            subjects,
-            totalWeekSlotCount,
-            priorityDate
-        );
+        const weeklyTargets = deadlineSlots
+            ? distributeDeadlineSlots(subjects, totalWeekSlotCount, priorityDate, deadlineSlots, fixedSchedule)
+            : distributeSlots(subjects, totalWeekSlotCount, priorityDate);
         const futureAllocations = weeklyTargets.map((subject) => ({
             ...subject,
             weeklyTargetSlots: subject.allocatedSlots,
@@ -223,7 +306,8 @@
         subjectId,
         additionalSlots,
         fixedSchedule = [],
-        totalWeekSlotCount = futureSlotCount + fixedSchedule.length
+        totalWeekSlotCount = futureSlotCount + fixedSchedule.length,
+        deadlineSlots = null
     ) {
         if (!Number.isInteger(additionalSlots) || additionalSlots < 1) {
             throw new Error('보충할 시간은 1시간 이상이어야 합니다.');
@@ -235,7 +319,7 @@
         }
 
         const baseline = distributeFutureSlots(
-            subjects, futureSlotCount, priorityDate, fixedSchedule, totalWeekSlotCount
+            subjects, futureSlotCount, priorityDate, fixedSchedule, totalWeekSlotCount, deadlineSlots
         );
         const baselineAllocation = baseline.find((subject) => subject.id === subjectId);
         const targetSlots = baselineAllocation.allocatedSlots + additionalSlots;
@@ -252,7 +336,7 @@
                 : subject
             );
             const allocations = distributeFutureSlots(
-                candidates, futureSlotCount, priorityDate, fixedSchedule, totalWeekSlotCount
+                candidates, futureSlotCount, priorityDate, fixedSchedule, totalWeekSlotCount, deadlineSlots
             );
             const target = allocations.find((subject) => subject.id === subjectId);
 
@@ -330,10 +414,13 @@
         }
 
         const weeklySlotCount = totalWeekSlotCount ?? slots.length + fixedSchedule.length;
+        const deadlineSlots = [...slots, ...fixedSchedule];
         const remainingAllocations = distributeFutureSlots(
-            subjects, slots.length, priorityDate, fixedSchedule, weeklySlotCount
+            subjects, slots.length, priorityDate, fixedSchedule, weeklySlotCount, deadlineSlots
         );
-        const allocations = distributeSlots(subjects, weeklySlotCount, priorityDate);
+        const allocations = distributeDeadlineSlots(
+            subjects, weeklySlotCount, priorityDate, deadlineSlots, fixedSchedule
+        );
         const assignedCount = new Map(allocations.map((subject) => [
             subject.id,
             fixedSchedule.filter((item) => item.subjectId === subject.id).length
@@ -401,10 +488,12 @@
                     return {
                         ...subject,
                         urgency: eligibleSlots > 0 ? remainingCount.get(subject.id) / eligibleSlots : Infinity,
+                        slack: eligibleSlots - remainingCount.get(subject.id),
                         eligibleSlots
                     };
                 })
                 .sort((a, b) =>
+                    a.slack - b.slack ||
                     b.urgency - a.urgency ||
                     a.examDate.localeCompare(b.examDate) ||
                     b.priority - a.priority
@@ -423,15 +512,7 @@
             if (nonReservedCandidates.length > 0) return nonReservedCandidates;
             if (eligible.length > 0) return eligible;
 
-            // 시험이 지난 과목에 남은 목표 칸은 더 배정할 수 없으므로,
-            // 현재 칸이 시험 전인 과목 중 우선순위가 높은 과목으로 넘깁니다.
-            return remainingAllocations
-                .filter((subject) => subject.examDate > slot.studyDate)
-                .sort((a, b) =>
-                    a.examDate.localeCompare(b.examDate) || b.priority - a.priority
-                )
-                .slice(0, 1)
-                .map((subject) => ({ ...subject, urgency: Infinity, overflow: true }));
+            return [];
         }
 
         let runStart = 0;
@@ -455,12 +536,8 @@
                     continue;
                 }
 
-                if (chosen.overflow) remainingCount.set(chosen.id, 1);
-                const blockLength = Math.min(
-                    remainingCount.get(chosen.id),
-                    runEnd - slotIndex,
-                    chosen.maxBlockLength ?? Infinity
-                );
+                // 매 칸마다 후보를 다시 평가해 한 과목이 연속 구간을 선점하지 않도록 합니다.
+                const blockLength = 1;
                 for (let offset = 0; offset < blockLength; offset++) {
                     const slot = slots[slotIndex];
                     const candidateSnapshot = getCandidates(slotIndex);
@@ -635,6 +712,7 @@
     return {
         calculatePriority,
         distributeSlots,
+        distributeDeadlineSlots,
         distributeFutureSlots,
         findTemporaryNeedBonus,
         makeSchedule
