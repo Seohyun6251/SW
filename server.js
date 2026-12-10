@@ -489,29 +489,45 @@ app.post('/api/study-slots', async (req, res) => {
     try {
         connection = await db.getConnection();
         await connection.beginTransaction();
-        await connection.execute(
-            'DELETE FROM study_slots WHERE user_id = ?',
+        const [savedSlots] = await connection.execute(
+            `SELECT day_of_week, start_hour
+             FROM study_slots
+             WHERE user_id = ?`,
             [req.session.userId]
         );
+        const slotKey = ([day, hour]) => `${day}_${Number(hour)}`;
+        const savedSlotKeys = savedSlots.map((slot) =>
+            slotKey([slot.day_of_week, slot.start_hour])
+        ).sort();
+        const submittedSlotKeys = parsedSlots.map(slotKey).sort();
+        const slotsChanged = savedSlotKeys.length !== submittedSlotKeys.length ||
+            savedSlotKeys.some((key, index) => key !== submittedSlotKeys[index]);
 
-        const rows = parsedSlots.map(([day, hour]) => [
-            req.session.userId,
-            day,
-            hour
-        ]);
+        if (slotsChanged) {
+            await connection.execute(
+                'DELETE FROM study_slots WHERE user_id = ?',
+                [req.session.userId]
+            );
 
-        await connection.query(
-            'INSERT INTO study_slots (user_id, day_of_week, start_hour) VALUES ?',
-            [rows]
-        );
+            const rows = parsedSlots.map(([day, hour]) => [
+                req.session.userId,
+                day,
+                hour
+            ]);
 
-        const currentWeekStart = getCurrentWeekDates(new Date())[0];
-        await connection.execute(
-            `UPDATE weekly_schedule_state
-             SET needs_replan = 1
-             WHERE user_id = ? AND week_start >= ?`,
-            [req.session.userId, currentWeekStart]
-        );
+            await connection.query(
+                'INSERT INTO study_slots (user_id, day_of_week, start_hour) VALUES ?',
+                [rows]
+            );
+
+            const currentWeekStart = getCurrentWeekDates(new Date())[0];
+            await connection.execute(
+                `UPDATE weekly_schedule_state
+                 SET needs_replan = 1
+                 WHERE user_id = ? AND week_start >= ?`,
+                [req.session.userId, currentWeekStart]
+            );
+        }
 
         await connection.commit();
 
@@ -962,13 +978,15 @@ app.get('/api/schedule', async (req, res) => {
             subjects,
             context
         );
+        const savedScheduleWasLost = weekState &&
+            weekState.scheduledSlotCount > 0 &&
+            savedSchedule.length === 0;
 
-        const snapshotCountMismatch = weekState &&
-            savedSchedule.length !== weekState.scheduledSlotCount;
         // 저장된 주간 시간표는 날짜가 지나도 그대로 유지합니다.
         // 과거의 빈 칸은 새 주간 시간표를 처음 만들 때만 보완하며,
-        // 기존 주간 상태가 있는 경우에는 명시적인 입력 변경만 재계산을 일으킵니다.
-        if (!weekState || weekState.needsReplan || snapshotCountMismatch) {
+        // 기존 상태와 저장 행이 모두 있는 주차는 날짜가 지나도 다시 계산하지 않습니다.
+        // 상태에는 배정이 있다고 기록됐지만 저장 행이 전부 없는 경우만 복구합니다.
+        if (!weekState || weekState.needsReplan || savedScheduleWasLost) {
             const isLegacySnapshot = !weekState && savedSchedule.length > 0;
             let generationType = weekState?.generationType;
             let allocationSlotCount = weekState?.allocationSlotCount;
