@@ -204,6 +204,16 @@ async function saveWeeklyScheduleState(
     );
 }
 
+async function markCurrentAndFutureSchedulesForReplan(connection, userId) {
+    const currentWeekStart = getCurrentWeekDates(new Date())[0];
+    await connection.execute(
+        `UPDATE weekly_schedule_state
+         SET needs_replan = 1
+         WHERE user_id = ? AND week_start >= ?`,
+        [userId, currentWeekStart]
+    );
+}
+
 function hasPassed(slot, context) {
     return slot.studyDate < context.today ||
         (slot.studyDate === context.today && slot.startHour <= context.currentHour);
@@ -414,8 +424,11 @@ app.post('/api/subjects', async (req, res) => {
         });
     }
 
+    let connection;
     try {
-        await db.execute(
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+        await connection.execute(
             `INSERT INTO subjects
                 (user_id, name, exam_date, study_need, importance)
              VALUES (?, ?, ?, ?, ?)`,
@@ -427,16 +440,25 @@ app.post('/api/subjects', async (req, res) => {
                 importance
             ]
         );
+        await markCurrentAndFutureSchedulesForReplan(connection, req.session.userId);
+        await connection.commit();
 
         return res.status(201).json({
-            message: '과목이 저장됐습니다.'
+            message: '과목이 저장됐습니다. 남은 시간표를 다시 계산합니다.'
         });
     } catch (error) {
+        if (connection) {
+            await connection.rollback();
+        }
         console.error('과목 저장 오류:', error.message);
 
         return res.status(500).json({
             message: '과목 저장 중 오류가 발생했습니다.'
         });
+    } finally {
+        if (connection) {
+            connection.release();
+        }
     }
 });
 app.post('/api/study-slots', async (req, res) => {
@@ -616,26 +638,39 @@ app.delete('/api/subjects/:id', async (req, res) => {
         });
     }
 
+    let connection;
     try {
-        const [result] = await db.execute(
+        connection = await db.getConnection();
+        await connection.beginTransaction();
+        const [result] = await connection.execute(
             'DELETE FROM subjects WHERE id = ? AND user_id = ?',
             [subjectId, req.session.userId]
         );
 
         if (result.affectedRows === 0) {
+            await connection.rollback();
             return res.status(404).json({
                 message: '과목을 찾을 수 없습니다.'
             });
         }
+        await markCurrentAndFutureSchedulesForReplan(connection, req.session.userId);
+        await connection.commit();
 
         return res.json({
-            message: '과목을 삭제했습니다.'
+            message: '과목을 삭제했습니다. 남은 시간표를 다시 계산합니다.'
         });
     } catch (error) {
+        if (connection) {
+            await connection.rollback();
+        }
         console.error('과목 삭제 오류:', error.message);
         return res.status(500).json({
             message: '과목을 삭제하지 못했습니다.'
         });
+    } finally {
+        if (connection) {
+            connection.release();
+        }
     }
 });
 
