@@ -271,6 +271,86 @@ function getFixedSchedule(schedule, context) {
     return schedule.filter((item) => hasPassed(item, context));
 }
 
+function hasStaleFutureAssignments(schedule, subjects, context) {
+    const subjectsById = new Map(subjects.map((subject) => [
+        Number(subject.id),
+        String(subject.name)
+    ]));
+
+    return schedule.some((item) => {
+        if (hasPassed(item, context)) return false;
+        return subjectsById.get(Number(item.subjectId)) !== String(item.subjectName);
+    });
+}
+
+function hasOrphanedPastAssignmentsUnderTarget(schedule, subjects, allocationSlotCount, context) {
+    const subjectsById = new Map(subjects.map((subject) => [
+        Number(subject.id),
+        String(subject.name)
+    ]));
+    const hasOrphanedPast = schedule.some((item) =>
+        hasPassed(item, context) &&
+        subjectsById.get(Number(item.subjectId)) !== String(item.subjectName)
+    );
+    if (!hasOrphanedPast) return false;
+
+    const activeSubjects = toSchedulerSubjects(subjects)
+        .filter((subject) => subject.examDate > context.today);
+    const targets = scheduler.distributeDeadlineSlots(
+        activeSubjects,
+        allocationSlotCount,
+        context.priorityDate,
+        context.availableSlots,
+        schedule
+    );
+    const assignedCounts = new Map();
+    for (const item of schedule) {
+        const id = Number(item.subjectId);
+        assignedCounts.set(id, (assignedCounts.get(id) || 0) + 1);
+    }
+
+    return targets.some((subject) =>
+        subject.allocatedSlots > (assignedCounts.get(subject.id) || 0) &&
+        context.futureSlots.some((slot) => slot.studyDate < subject.examDate)
+    );
+}
+
+function getReplanAllocationContext(
+    allocationSlotCount,
+    slotsToGenerate,
+    fixedSchedule,
+    subjects,
+    availableSlots,
+    today
+) {
+    const firstGeneratedDate = slotsToGenerate[0]?.studyDate || today;
+    const schedulableSubjects = toSchedulerSubjects(subjects)
+        .filter((subject) => subject.examDate > firstGeneratedDate)
+        .map((subject) => [subject.id, subject.name]);
+    const schedulableSubjectNames = new Map(schedulableSubjects);
+    const availableSlotKeys = new Set(availableSlots.map((slot) =>
+        `${slot.studyDate}_${slot.startHour}`
+    ));
+    const allocationFixedSchedule = fixedSchedule.filter((item) =>
+        schedulableSubjectNames.get(Number(item.subjectId)) === String(item.subjectName)
+    );
+
+    // 삭제 후 남겨 둔 과거 칸은 이번 주의 과목별 배정 용량에서 제외합니다.
+    // 그렇지 않으면 그 칸 수만큼 초과된 것으로 계산되어 낮은 우선순위 과목이 0시간이 될 수 있습니다.
+    const fixedSlotsForRemovedSubjects = fixedSchedule.filter((item) =>
+        availableSlotKeys.has(`${item.studyDate}_${item.startHour}`) &&
+        schedulableSubjectNames.get(Number(item.subjectId)) !== String(item.subjectName)
+    ).length;
+
+    return {
+        allocationSlotCount: Math.max(
+            slotsToGenerate.length,
+            Number(allocationSlotCount) - fixedSlotsForRemovedSubjects
+        ),
+        fixedSchedule: allocationFixedSchedule
+    };
+}
+
 function getNextDateKey(dateKey) {
     const [year, month, day] = dateKey.split('-').map(Number);
     const date = new Date(year, month - 1, day);
@@ -794,7 +874,6 @@ app.post('/api/schedule/replan', async (req, res) => {
             ...getFixedSchedule(savedSchedule, context),
             ...protectedSundaySchedule
         ];
-        const deadlineSlots = [...replanSlots, ...fixedSchedule];
         let generationType = savedWeekState?.generationType;
         let allocationSlotCount = savedWeekState?.allocationSlotCount;
         if (!savedWeekState) {
@@ -811,11 +890,24 @@ app.post('/api/schedule/replan', async (req, res) => {
                 ? fixedSchedule.length + replanSlots.length
                 : context.availableSlots.length;
         }
+        const allocationContext = getReplanAllocationContext(
+            allocationSlotCount,
+            replanSlots,
+            fixedSchedule,
+            subjects,
+            context.availableSlots,
+            context.today
+        );
+        if (!savedWeekState || savedWeekState.needsReplan) {
+            allocationSlotCount = allocationContext.allocationSlotCount;
+        }
+        const allocationFixedSchedule = allocationContext.fixedSchedule;
+        const deadlineSlots = [...replanSlots, ...allocationFixedSchedule];
         const baseline = scheduler.distributeFutureSlots(
             schedulerSubjects,
             slotCount,
             context.priorityDate,
-            fixedSchedule,
+            allocationFixedSchedule,
             allocationSlotCount,
             deadlineSlots
         );
@@ -836,7 +928,7 @@ app.post('/api/schedule/replan', async (req, res) => {
                 schedulerSubjects,
                 slotCount,
                 context.priorityDate,
-                fixedSchedule,
+                allocationFixedSchedule,
                 allocationSlotCount,
                 deadlineSlots
             );
@@ -851,7 +943,7 @@ app.post('/api/schedule/replan', async (req, res) => {
                     schedulerSubjects,
                     slotCount,
                     context.priorityDate,
-                    fixedSchedule,
+                    allocationFixedSchedule,
                     allocationSlotCount,
                     deadlineSlots
                 )
@@ -863,7 +955,7 @@ app.post('/api/schedule/replan', async (req, res) => {
                     context.priorityDate,
                     request.subjectId,
                     needed,
-                    fixedSchedule,
+                    allocationFixedSchedule,
                     allocationSlotCount,
                     deadlineSlots
                 );
@@ -877,7 +969,7 @@ app.post('/api/schedule/replan', async (req, res) => {
             schedulerSubjects,
             slotCount,
             context.priorityDate,
-            fixedSchedule,
+            allocationFixedSchedule,
             allocationSlotCount,
             deadlineSlots
         );
@@ -902,7 +994,7 @@ app.post('/api/schedule/replan', async (req, res) => {
                 schedulerSubjects,
                 replanSlots,
                 today,
-                fixedSchedule,
+                allocationFixedSchedule,
                 context.priorityDate,
                 allocationSlotCount,
                 context.recurringSlots
@@ -1046,12 +1138,28 @@ app.get('/api/schedule', async (req, res) => {
         const savedScheduleWasLost = weekState &&
             weekState.scheduledSlotCount > 0 &&
             savedSchedule.length === 0;
+        const savedScheduleHasStaleFutureAssignments = hasStaleFutureAssignments(
+            savedSchedule,
+            subjects,
+            context
+        );
+        const savedScheduleHasOrphanedPastUnderallocation = weekState &&
+            hasOrphanedPastAssignmentsUnderTarget(
+                savedSchedule,
+                subjects,
+                weekState.allocationSlotCount,
+                context
+            );
 
         // 저장된 주간 시간표는 날짜가 지나도 그대로 유지합니다.
         // 과거의 빈 칸은 새 주간 시간표를 처음 만들 때만 보완하며,
         // 기존 상태와 저장 행이 모두 있는 주차는 날짜가 지나도 다시 계산하지 않습니다.
         // 상태에는 배정이 있다고 기록됐지만 저장 행이 전부 없는 경우만 복구합니다.
-        if (!weekState || weekState.needsReplan || savedScheduleWasLost) {
+        if (
+            !weekState || weekState.needsReplan || savedScheduleWasLost ||
+            savedScheduleHasStaleFutureAssignments ||
+            savedScheduleHasOrphanedPastUnderallocation
+        ) {
             const isLegacySnapshot = !weekState && savedSchedule.length > 0;
             let generationType = weekState?.generationType;
             let allocationSlotCount = weekState?.allocationSlotCount;
@@ -1105,11 +1213,21 @@ app.get('/api/schedule', async (req, res) => {
                     : context.availableSlots.length;
             }
 
+            const allocationContext = getReplanAllocationContext(
+                allocationSlotCount,
+                slotsToGenerate,
+                fixedSchedule,
+                subjects,
+                context.availableSlots,
+                context.today
+            );
+            allocationSlotCount = allocationContext.allocationSlotCount;
+
             const result = scheduler.makeSchedule(
                 toSchedulerSubjects(subjects),
                 slotsToGenerate,
                 context.today,
-                fixedSchedule,
+                allocationContext.fixedSchedule,
                 context.priorityDate,
                 allocationSlotCount,
                 context.recurringSlots

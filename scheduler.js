@@ -406,6 +406,15 @@
             return { allocations: [], schedule: [] };
         }
 
+        const schedulableSubjectsById = new Map(subjects.map((subject) => [
+            Number(subject.id),
+            String(subject.name)
+        ]));
+        const allocationFixedSchedule = fixedSchedule.filter((item) =>
+            schedulableSubjectsById.get(Number(item.subjectId)) === String(item.subjectName)
+        );
+        const orphanedFixedCount = fixedSchedule.length - allocationFixedSchedule.length;
+
         const slotKeys = slots.map(
             (slot) => `${slot.studyDate}_${slot.startHour}`
         );
@@ -413,17 +422,18 @@
             throw new Error('같은 날짜와 시간 칸이 중복되어 있습니다.');
         }
 
-        const weeklySlotCount = totalWeekSlotCount ?? slots.length + fixedSchedule.length;
-        const deadlineSlots = [...slots, ...fixedSchedule];
+        const rawWeeklySlotCount = totalWeekSlotCount ?? slots.length + fixedSchedule.length;
+        const weeklySlotCount = Math.max(slots.length, rawWeeklySlotCount - orphanedFixedCount);
+        const deadlineSlots = [...slots, ...allocationFixedSchedule];
         const remainingAllocations = distributeFutureSlots(
-            subjects, slots.length, priorityDate, fixedSchedule, weeklySlotCount, deadlineSlots
+            subjects, slots.length, priorityDate, allocationFixedSchedule, weeklySlotCount, deadlineSlots
         );
         const allocations = distributeDeadlineSlots(
-            subjects, weeklySlotCount, priorityDate, deadlineSlots, fixedSchedule
+            subjects, weeklySlotCount, priorityDate, deadlineSlots, allocationFixedSchedule
         );
         const assignedCount = new Map(allocations.map((subject) => [
             subject.id,
-            fixedSchedule.filter((item) => item.subjectId === subject.id).length
+            allocationFixedSchedule.filter((item) => item.subjectId === subject.id).length
         ]));
         const remainingCount = new Map(remainingAllocations.map((subject) => [
             subject.id,
