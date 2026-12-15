@@ -9,6 +9,7 @@ const express = require('express');
 const path = require('path');
 const app = express();
 const PORT = Number(process.env.PORT) || 3000;
+const demoFullWeekUsername = process.env.DEMO_FULL_WEEK_USERNAME?.trim();
 app.use(express.json());
 app.use(session({
     secret: process.env.SESSION_SECRET,
@@ -415,6 +416,7 @@ app.post('/api/login', async (req, res) => {
         }
 
         req.session.userId = user.id;
+        req.session.username = user.username;
 
         req.session.save((error) => {
             if (error) {
@@ -1205,11 +1207,14 @@ app.get('/api/schedule', async (req, res) => {
                 );
                 savedSchedule = await getWeekScheduleSnapshot(req.session.userId, context);
                 fixedSchedule = getFixedSchedule(savedSchedule, context);
+                const isDemoFirstSchedule = generationType === 'initial' &&
+                    demoFullWeekUsername &&
+                    req.session.username === demoFullWeekUsername;
                 slotsToGenerate = generationType === 'initial'
-                    ? context.futureSlots
+                    ? (isDemoFirstSchedule ? context.availableSlots : context.futureSlots)
                     : context.availableSlots;
                 allocationSlotCount = generationType === 'initial'
-                    ? context.futureSlots.length
+                    ? (isDemoFirstSchedule ? context.availableSlots.length : context.futureSlots.length)
                     : context.availableSlots.length;
             }
 
