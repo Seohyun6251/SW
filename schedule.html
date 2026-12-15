@@ -127,6 +127,7 @@
             '#dceeff', '#dff2e6', '#eee5fa', '#ffe9d8',
             '#fff1c9', '#dff1f0', '#f8e1e7', '#e7eafc'
         ];
+        const archivedSubjectColor = '#d7dde4';
 
         function hourKey(hour) {
             return String(hour).padStart(2, '0');
@@ -134,15 +135,23 @@
 
         function renderSchedule(data) {
             const colorBySubject = new Map();
+            const activeNameBySubject = new Map();
             const hoursBySubject = new Map();
             data.allocations.forEach((subject, index) => {
-                colorBySubject.set(Number(subject.id), subjectColors[index % subjectColors.length]);
-                hoursBySubject.set(Number(subject.id), 0);
+                const id = Number(subject.id);
+                colorBySubject.set(id, subjectColors[index % subjectColors.length]);
+                activeNameBySubject.set(id, String(subject.name));
+                hoursBySubject.set(id, 0);
             });
             for (const item of data.schedule) {
                 const subjectId = Number(item.subjectId);
-                hoursBySubject.set(subjectId, (hoursBySubject.get(subjectId) || 0) + 1);
+                if (activeNameBySubject.get(subjectId) === String(item.subjectName)) {
+                    hoursBySubject.set(subjectId, (hoursBySubject.get(subjectId) || 0) + 1);
+                }
             }
+            const hasArchivedAssignments = data.schedule.some((item) =>
+                activeNameBySubject.get(Number(item.subjectId)) !== String(item.subjectName)
+            );
             scheduledHours.textContent = String(data.scheduledSlotCount ?? data.schedule.length);
             subjectLegend.replaceChildren();
             data.allocations.forEach((subject, index) => {
@@ -156,6 +165,17 @@
                 item.append(swatch, label);
                 subjectLegend.appendChild(item);
             });
+            if (hasArchivedAssignments) {
+                const item = document.createElement('span');
+                item.className = 'legend-item';
+                const swatch = document.createElement('span');
+                swatch.className = 'legend-swatch';
+                swatch.style.setProperty('--subject-color', archivedSubjectColor);
+                const label = document.createElement('span');
+                label.textContent = '삭제된 과목 (지난 시간)';
+                item.append(swatch, label);
+                subjectLegend.appendChild(item);
+            }
 
             for (let index = 0; index < data.weekDates.length; index++) {
                 const dateText = data.weekDates[index];
@@ -190,11 +210,14 @@
 
                 if (cell) {
                     cell.textContent = item.subjectName;
+                    const subjectId = Number(item.subjectId);
+                    const isActiveSubject = activeNameBySubject.get(subjectId) === String(item.subjectName);
                     cell.style.setProperty(
                         '--subject-color',
-                        colorBySubject.get(Number(item.subjectId)) || subjectColors[0]
+                        isActiveSubject ? colorBySubject.get(subjectId) : archivedSubjectColor
                     );
                     cell.classList.add('scheduled');
+                    if (!isActiveSubject) cell.classList.add('archived-subject');
                 }
             }
 
